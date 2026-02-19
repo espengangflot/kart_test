@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="no">
+<head>
+    <title>Smart Ruteplanlegger - Lynrask Versjon</title>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.css" />
+    <link rel="stylesheet" href="https://unpkg.com/leaflet.markercluster@1.4.1/dist/MarkerCluster.Default.css" />
+    <style>
+        body { margin: 0; padding: 0; font-family: 'Segoe UI', sans-serif; display: flex; height: 100vh; background: #f0f2f5; }
+        #sidebar { width: 360px; background: white; border-right: 1px solid #ddd; padding: 20px; overflow-y: auto; display: flex; flex-direction: column; z-index: 10; }
+        #map { flex: 1; z-index: 1; }
+        h2 { font-size: 1.3rem; color: #1a73e8; margin: 0 0 15px 0; }
+        #status { font-size: 0.85rem; padding: 10px; background: #e8f0fe; border-radius: 6px; margin-bottom: 15px; border-left: 4px solid #1a73e8; }
+        .controls { display: flex; flex-direction: column; gap: 10px; margin-bottom: 20px; }
+        button { padding: 12px; cursor: pointer; border: none; border-radius: 8px; font-weight: bold; transition: 0.2s; }
+        .btn-smart { background: #1a73e8; color: white; }
+        .btn-clear { background: #f1f3f4; color: #5f6368; }
+        .route-card { background: #fff; border: 1px solid #e0e0e0; border-radius: 8px; margin-bottom: 8px; font-size: 0.9rem; }
+        .step-info { padding: 12px; display: flex; align-items: center; }
+        .step-num { background: #1a73e8; color: white; width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; margin-right: 12px; flex-shrink: 0; font-weight: bold; font-size: 0.8rem; }
+        .start-node { background: #d93025 !important; }
+        .travel-meta { background: #f8f9fa; padding: 6px 12px; font-size: 0.8rem; color: #666; border-top: 1px solid #eee; display: flex; justify-content: space-between; }
+    </style>
+</head>
+<body>
+
+<div id="sidebar">
+    <h2>Service-rute</h2>
+    <div id="status">Klar til bruk! Alle anlegg lastet.</div>
+    <div class="controls">
+        <button class="btn-smart" onclick="calculateSmartRoute()">Optimaliser rute fra Fredrikstad</button>
+        <button class="btn-clear" onclick="clearExceptStart()">Nullstill valg</button>
+    </div>
+    <div id="route-list"></div>
+</div>
+
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.markercluster@1.4.1/dist/leaflet.markercluster.js"></script>
+
+<script>
+    // START: Dikeveien 52, Fredrikstad
+    const startPoint = { name: "START: Dikeveien 52", lat: 59.2553, lon: 10.9755 };
+
+    // ALLE ANLEGG MED FERDIGE KOORDINATER (Lynraskt!)
+    const anleggsData = [
+        { name: "PD4999 (Rigedalen)", lat: 58.1565, lon: 7.9482 },
+        { name: "Glynitveien 13", lat: 59.7275, lon: 10.8522 },
+        { name: "Stabburveien 18", lat: 59.2234, lon: 10.9545 },
+        { name: "Klimahuset Oslo", lat: 59.9197, lon: 10.7711 },
+        { name: "Industriveien 8", lat: 59.4312, lon: 11.3432 },
+        { name: "Salatmestern", lat: 59.2275, lon: 10.8924 },
+        { name: "Bjørkelangen VGS", lat: 59.8833, lon: 11.5647 },
+        { name: "Bjertnes VGS", lat: 60.0028, lon: 10.8541 },
+        { name: "Dønski VGS", lat: 59.9056, lon: 10.5115 },
+        { name: "Eidsvoll VGS", lat: 60.3302, lon: 11.2662 },
+        { name: "Vestby VGS", lat: 59.5962, lon: 10.7485 },
+        { name: "Würth Norge AS", lat: 60.0003, lon: 10.8447 },
+        { name: "Prof. Birkelandsvei", lat: 59.9298, lon: 10.8878 },
+        { name: "Bama Tranby", lat: 59.8135, lon: 10.2625 }
+    ];
+
+    const map = L.map('map').setView([59.9, 10.7], 7);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+
+    const markers = L.markerClusterGroup();
+    let selectedPoints = [{...startPoint, duration: 0, distance: 0}];
+    let routeLayer = null;
+
+    // Tegn startpunkt
+    L.circleMarker([startPoint.lat, startPoint.lon], {radius: 9, color: '#d93025', fillOpacity: 0.9}).addTo(map).bindPopup("<b>Base: Dikeveien 52</b>");
+
+    // Legg anlegg på kartet umiddelbart
+    anleggsData.forEach(a => {
+        const marker = L.marker([a.lat, a.lon]);
+        marker.bindPopup(`<b>${a.name}</b><br><button style="margin-top:10px; cursor:pointer" onclick="addPoint(${a.lat}, ${a.lon}, '${a.name}')">Legg til i rute</button>`);
+        markers.addLayer(marker);
+    });
+    map.addLayer(markers);
+
+    function addPoint(lat, lon, name) {
+        if (selectedPoints.find(p => p.name === name)) return;
+        selectedPoints.push({lat, lon, name, duration: 0, distance: 0});
+        updateSidebar();
+    }
+
+    function updateSidebar() {
+        const list = document.getElementById('route-list');
+        list.innerHTML = selectedPoints.map((p, i) => `
+            <div class="route-card">
+                <div class="step-info">
+                    <span class="step-num ${i===0 ? 'start-node' : ''}">${i + 1}</span>
+                    <span class="step-text">${p.name}</span>
+                </div>
+                ${i > 0 && p.duration > 0 ? `<div class="travel-meta"><span>🚗 ${Math.round(p.duration / 60)} min</span><span>📏 ${(p.distance / 1000).toFixed(1)} km</span></div>` : ''}
+            </div>
+        `).join('');
+    }
+
+    function optimizeRoute(points) {
+        if (points.length <= 2) return points;
+        let unvisited = [...points];
+        let optimized = [unvisited.shift()];
+        while (unvisited.length > 0) {
+            let last = optimized[optimized.length - 1];
+            let closestIdx = 0;
+            let minD = Infinity;
+            for (let i = 0; i < unvisited.length; i++) {
+                let d = Math.sqrt(Math.pow(last.lat - unvisited[i].lat, 2) + Math.pow(last.lon - unvisited[i].lon, 2));
+                if (d < minD) { minD = d; closestIdx = i; }
+            }
+            optimized.push(unvisited.splice(closestIdx, 1)[0]);
+        }
+        return optimized;
+    }
+
+    async function calculateSmartRoute() {
+        if (selectedPoints.length < 2) return alert("Velg anlegg først.");
+        selectedPoints = optimizeRoute(selectedPoints);
+        const coords = selectedPoints.map(p => `${p.lon},${p.lat}`).join(';');
+        try {
+            const resp = await fetch(`https://router.project-osrm.org/route/v1/driving/${coords}?overview=full&geometries=geojson`);
+            const data = await resp.json();
+            if (data.routes && data.routes[0]) {
+                data.routes[0].legs.forEach((leg, index) => {
+                    selectedPoints[index + 1].duration = leg.duration;
+                    selectedPoints[index + 1].distance = leg.distance;
+                });
+                if (routeLayer) map.removeLayer(routeLayer);
+                routeLayer = L.geoJSON(data.routes[0].geometry, {style: { color: '#1a73e8', weight: 5, opacity: 0.8 }}).addTo(map);
+                map.fitBounds(routeLayer.getBounds(), { padding: [40, 40] });
+                updateSidebar();
+            }
+        } catch (e) { alert("Feil ved ruteberegning."); }
+    }
+
+    function clearExceptStart() {
+        if (routeLayer) map.removeLayer(routeLayer);
+        selectedPoints = [{...startPoint, duration: 0, distance: 0}];
+        updateSidebar();
+    }
+
+    updateSidebar();
+</script>
+</body>
+</html>
